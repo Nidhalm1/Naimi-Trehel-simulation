@@ -1,0 +1,18 @@
+network.size 20
+simulation.endtime 50000000
+random.seed 42
+loglevel OFF
+
+protocol.tr UniformRandomTransport
+protocol.tr.mindelay 4
+protocol.tr.maxdelay 6
+
+protocol.mutex ara.projet.mutex.NaimiTrehelAlgo
+protocol.mutex.transport tr
+protocol.mutex.timeCS 995
+protocol.mutex.timeBetweenCS 20000
+
+control.stats ara.projet.mutex.StatsControler
+control.stats.protocol mutex
+control.stats.at -1
+control.stats.FINAL
