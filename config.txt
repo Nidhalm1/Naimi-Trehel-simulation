@@ -1,18 +1,25 @@
-network.size 20
-simulation.endtime 50000000
-random.seed 42
+# Configuration Etude 1 - Naimi-Trehel (N = 16, alpha + gamma = 2000)
+# Cas 1 (gamma << alpha) : timeCS 1990, mindelay 8,    maxdelay 12   (gamma = 10)
+# Cas 2 (gamma == alpha) : timeCS 1000, mindelay 900,  maxdelay 1100 (gamma = 1000)
+# Cas 3 (gamma >> alpha) : timeCS 200,  mindelay 1620, maxdelay 1980 (gamma = 1800)
+# Coude de saturation : rho = (alpha + gamma) / beta = 1/N = 1/16 = 0.0625 => beta = 32000
+
+network.size 16
+simulation.endtime 100000000
+random.seed 2026
 loglevel OFF
 
 protocol.tr UniformRandomTransport
-protocol.tr.mindelay 4
-protocol.tr.maxdelay 6
+protocol.tr.mindelay 8
+protocol.tr.maxdelay 12
 
 protocol.mutex ara.projet.mutex.NaimiTrehelAlgo
 protocol.mutex.transport tr
-protocol.mutex.timeCS 995
-protocol.mutex.timeBetweenCS 20000
+protocol.mutex.timeCS 1990
+protocol.mutex.timeBetweenCS 32000
 
 control.stats ara.projet.mutex.StatsControler
 control.stats.protocol mutex
+control.stats.header true
 control.stats.at -1
 control.stats.FINAL

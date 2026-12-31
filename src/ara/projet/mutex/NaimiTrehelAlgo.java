@@ -51,9 +51,104 @@ public class NaimiTrehelAlgo implements EDProtocol {
 	private long nbRequestsSent = 0;
 	private long nbTokensSent = 0;
 
+	// M2 : temps d'attente pour obtenir la SC (algorithme de Welford)
+	private long requestStartTime = 0L;
+	private boolean hasPendingRequest = false;
+	private long waitCount = 0L;
+	private double waitMean = 0.0;
+	private double waitM2 = 0.0;
+	private long waitMax = 0L;
+
+	// M3 (requesting), M4 (U/T/N) et verification de surete (globaux)
+	private static int currentInCS = 0;
+	private static int currentRequesting = 0;
+	private static boolean tokenInTransit = false;
+	private static long lastGlobalStateChangeTime = 0L;
+	private static long timeUtile = 0L;
+	private static long timeTransit = 0L;
+	private static long timeNonUtilise = 0L;
+	private static double integralRequesting = 0.0;
+	private static double integralRequestingSq = 0.0;
+	private static int maxRequesting = 0;
+	private static int maxConcurrentInCS = 0;
+	private static long safetyViolations = 0L;
+	private static long totalCsEntered = 0L;
+	private static long counterViolations = 0L;
+
 	public long getNbRequestsSent() { return nbRequestsSent; }
 	public long getNbTokensSent()   { return nbTokensSent; }
 	public int  getNbCs()           { return nb_cs; }
+	public int  getGlobalCounter()  { return global_counter; }
+	public long getTimeCS()         { return timeCS; }
+	public long getTimeBetweenCS()  { return timeBetweenCS; }
+	public State getState()         { return state; }
+
+	public long   getWaitCount() { return waitCount; }
+	public double getWaitMean()  { return waitMean; }
+	public double getWaitM2()    { return waitM2; }
+	public long   getWaitMax()   { return waitMax; }
+
+	public static long   getTimeUtile()            { return timeUtile; }
+	public static long   getTimeTransit()          { return timeTransit; }
+	public static long   getTimeNonUtilise()       { return timeNonUtilise; }
+	public static double getIntegralRequesting()   { return integralRequesting; }
+	public static double getIntegralRequestingSq() { return integralRequestingSq; }
+	public static int    getMaxRequesting()        { return maxRequesting; }
+	public static int    getMaxConcurrentInCS()    { return maxConcurrentInCS; }
+	public static long   getSafetyViolations()     { return safetyViolations; }
+	public static long   getTotalCsEntered()       { return totalCsEntered; }
+	public static long   getCounterViolations()    { return counterViolations; }
+
+	public static void resetGlobalStats() {
+		currentInCS = 0;
+		currentRequesting = 0;
+		tokenInTransit = false;
+		lastGlobalStateChangeTime = 0L;
+		timeUtile = 0L;
+		timeTransit = 0L;
+		timeNonUtilise = 0L;
+		integralRequesting = 0.0;
+		integralRequestingSq = 0.0;
+		maxRequesting = 0;
+		maxConcurrentInCS = 0;
+		safetyViolations = 0L;
+		totalCsEntered = 0L;
+		counterViolations = 0L;
+	}
+
+	public static void finalizeGlobalStats(long endTime) {
+		updateGlobalTimeStats(endTime);
+	}
+
+	private static void updateGlobalTimeStats(long now) {
+		long dt = now - lastGlobalStateChangeTime;
+		if (dt > 0) {
+			if (currentInCS > 0) {
+				timeUtile += dt;
+			} else if (tokenInTransit) {
+				timeTransit += dt;
+			} else {
+				timeNonUtilise += dt;
+			}
+			integralRequesting += (double) currentRequesting * dt;
+			integralRequestingSq += (double) currentRequesting * currentRequesting * dt;
+			if (currentRequesting > maxRequesting) {
+				maxRequesting = currentRequesting;
+			}
+			lastGlobalStateChangeTime = now;
+		}
+	}
+
+	private void recordWaitTime(long wait) {
+		waitCount++;
+		double delta = wait - waitMean;
+		waitMean += delta / waitCount;
+		double delta2 = wait - waitMean;
+		waitM2 += delta * delta2;
+		if (wait > waitMax) {
+			waitMax = wait;
+		}
+	}
 
 	protected int global_counter = 0; // compteur qui sera inclu dans le message
 										// jeton, sa valeur est égale à la
@@ -81,14 +176,24 @@ public class NaimiTrehelAlgo implements EDProtocol {
 		timeCS = Configuration.getLong(prefix + "." + PAR_TIME_CS);
 		timeBetweenCS = Configuration.getLong(prefix + "." + PAR_TIME_BETWEEN_CS);
 
+		resetGlobalStats();
 	}
 
 	public Object clone() {
 		NaimiTrehelAlgo res = null;
 		try {
 			res = (NaimiTrehelAlgo) super.clone();
+			res.nb_cs = 0;
+			res.global_counter = 0;
 			res.nbRequestsSent = 0;
 			res.nbTokensSent = 0;
+			res.requestStartTime = 0L;
+			res.hasPendingRequest = false;
+			res.waitCount = 0L;
+			res.waitMean = 0.0;
+			res.waitM2 = 0.0;
+			res.waitMax = 0L;
+			res.state = null;
 		} catch (CloneNotSupportedException e) {
 		} // never happens
 		res.initialisation(CommonState.getNode());
@@ -142,6 +247,10 @@ public class NaimiTrehelAlgo implements EDProtocol {
 	private void executeCS(Node host) {
 		log.info("Node " + host.getID() + " executing its CS num " + nb_cs + " : next= " + next.toString());
 		global_counter++;
+		totalCsEntered++;
+		if (global_counter != totalCsEntered) {
+			counterViolations++;
+		}
 		log.info("Node " + host.getID() + " global counter = " + global_counter);
 	}
 
@@ -181,6 +290,7 @@ public class NaimiTrehelAlgo implements EDProtocol {
 			Node dest = Network.get((int) next_holder);
 			log.fine("Node " + host.getID() + " send token( counter = " + global_counter + " next =" + next + ") to "
 					+ dest.getID());
+			tokenInTransit = true;
 			tr.send(host, dest, new TokenMessage(host.getID(), dest.getID(), protocol_id, new ArrayDeque<Long>(next),
 					global_counter), protocol_id);
 			nbTokensSent++;
@@ -199,6 +309,8 @@ public class NaimiTrehelAlgo implements EDProtocol {
 				Node dest = Network.get((int) requester);
 				log.fine("Node " + host.getID() + " send token( counter = " + global_counter + " next =" + next
 						+ ") to " + dest.getID() + " (no need)");
+				updateGlobalTimeStats(CommonState.getTime());
+				tokenInTransit = true;
 				tr.send(host, dest, new TokenMessage(host.getID(), dest.getID(), protocol_id, new ArrayDeque<Long>(),
 						global_counter), protocol_id);
 				nbTokensSent++;
@@ -219,12 +331,45 @@ public class NaimiTrehelAlgo implements EDProtocol {
 		remote_queue.addAll(next);
 		next = remote_queue;
 		changestate(host, State.inCS);
+		tokenInTransit = false;
+
 	}
 
 	/////////////////////////////////////////// METHODES
 	/////////////////////////////////////////// UTILITAIRES////////////////////////////////////////////
 	protected void changestate(Node host, State s) {
+		long now = CommonState.getTime();
+		updateGlobalTimeStats(now);
+
+		State oldState = this.state;
+		if (oldState == State.inCS) {
+			currentInCS--;
+		} else if (oldState == State.requesting) {
+			currentRequesting--;
+		}
+
 		this.state = s;
+
+		if (s == State.inCS) {
+			currentInCS++;
+			if (currentInCS > maxConcurrentInCS) {
+				maxConcurrentInCS = currentInCS;
+			}
+			if (currentInCS > 1) {
+				safetyViolations++;
+			}
+			if (hasPendingRequest) {
+				recordWaitTime(now - requestStartTime);
+				hasPendingRequest = false;
+			}
+		} else if (s == State.requesting) {
+			currentRequesting++;
+			requestStartTime = now;
+			hasPendingRequest = true;
+		} else if (s == State.tranquil) {
+			hasPendingRequest = false;
+		}
+
 		switch (this.state) {
 		case inCS:
 			executeCS(host);
@@ -242,7 +387,7 @@ public class NaimiTrehelAlgo implements EDProtocol {
 		return (Long) tmp[tmp.length - 1];
 	}
 
-	private void schedule_release(Node host) {
+	private void 	schedule_release(Node host) {
 		long res = MyRandom.nextLong(timeCS, 0.1);
 		EDSimulator.add(res, new InternalEvent(TypeEvent.release_cs, id_execution), host, protocol_id);
 
@@ -251,7 +396,6 @@ public class NaimiTrehelAlgo implements EDProtocol {
 	private void schedule_request(Node host) {
 		long res = MyRandom.nextLong(timeBetweenCS, 0.1);
 		EDSimulator.add(res, new InternalEvent(TypeEvent.request_cs, id_execution), host, protocol_id);
-
 	}
 
 	////////////////////////////////////////// classe des messages
